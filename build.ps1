@@ -17,7 +17,15 @@ $version = (Get-Item "$out\WinTile.exe").VersionInfo.ProductVersion -replace '\+
 $zip = Join-Path $out "WinTile-$version-win-x64.zip"
 Compress-Archive -Path "$out\WinTile.exe", "$PSScriptRoot\README.md" -DestinationPath $zip
 
+# SHA256SUMS.txt in the standard `sha256sum` format: "<hash>  <file>"
+$sums = Get-ChildItem "$out\WinTile.exe", $zip | ForEach-Object {
+    "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+}
+[IO.File]::WriteAllText("$out\SHA256SUMS.txt", ($sums -join "`n") + "`n")
+
 $mb = [math]::Round((Get-Item "$out\WinTile.exe").Length / 1MB, 1)
 Write-Host ""
 Write-Host "WinTile $version  ->  $out\WinTile.exe ($mb MB)"
 Write-Host "zip               ->  $zip"
+Write-Host "checksums         ->  $out\SHA256SUMS.txt"
+$sums | ForEach-Object { Write-Host "  $_" }

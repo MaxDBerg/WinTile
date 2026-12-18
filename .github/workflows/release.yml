@@ -1,4 +1,5 @@
-# Push a tag like v1.0.5 and this builds WinTile.exe and attaches it to a GitHub release.
+# Push a tag like v1.0.5 and this builds WinTile.exe, signs where it came from (artifact attestation),
+# and publishes a GitHub release with the files, SHA256SUMS.txt and the hashes in the notes.
 name: release
 
 on:
@@ -7,7 +8,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write       # create the release
+  id-token: write       # sign the attestation
+  attestations: write   # store the attestation
 
 jobs:
   build:
@@ -17,9 +20,18 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
+
       - name: Build
         shell: pwsh
         run: ./build.ps1
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/WinTile.exe
+            release/*.zip
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -27,9 +39,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ github.ref_name }}'
-          gh release view $tag 2>$null
+          $repo = '${{ github.repository }}'
+          $zip = (Get-Item release/*.zip).Name
+          $sums = Get-Content release/SHA256SUMS.txt -Raw
+          $lines = @(
+            '## Download',
+            '',
+            "Get **WinTile.exe** below and double-click it. No admin rights or .NET install needed.",
+            '',
+            '## Verify your download (optional)',
+            '',
+            'SHA-256:',
+            '```',
+            $sums.TrimEnd(),
+            '```',
+            '',
+            'Check the hash in PowerShell, then compare it with the line above:',
+            '```powershell',
+            'Get-FileHash .\WinTile.exe',
+            '```',
+            '',
+            'Prove the file was built by GitHub Actions from this repository (needs the GitHub CLI):',
+            '```powershell',
+            "gh attestation verify .\WinTile.exe --repo $repo",
+            '```',
+            ''
+          )
+          Set-Content notes.md ($lines -join "`n") -Encoding utf8
+          $files = @('release/WinTile.exe', "release/$zip", 'release/SHA256SUMS.txt')
+          gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag release/WinTile.exe (Get-Item release/*.zip).FullName --clobber
+            gh release upload $tag @files --clobber
+            gh release edit $tag --notes-file notes.md
           } else {
-            gh release create $tag release/WinTile.exe (Get-Item release/*.zip).FullName --title "WinTile $($tag.TrimStart('v'))" --generate-notes
+            gh release create $tag @files --title "WinTile $($tag.TrimStart('v'))" --notes-file notes.md --generate-notes
           }

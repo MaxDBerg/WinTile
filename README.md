@@ -10,6 +10,24 @@ Hyprland-style (Omarchy feel) dwindle tiling for Windows 11. One small exe, tray
 No admin rights, no .NET to install, works on any Windows 10/11 x64 PC. It installs to `%LOCALAPPDATA%\Programs\WinTile`, adds a Start menu entry, and appears in **Settings → Apps** for uninstalling.
 Prefer not to install? Click **Just run it** instead.
 
+### Verify the download
+
+Every release lists the SHA-256 of each file in its notes and in `SHA256SUMS.txt`. Check yours:
+
+```powershell
+Get-FileHash .\WinTile.exe
+```
+
+The hash must match the release notes exactly.
+
+Releases are built by GitHub Actions straight from this repository and carry a signed [build attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations). It proves the file came from this code and wasn't swapped afterwards. Check it with the [GitHub CLI](https://cli.github.com):
+
+```powershell
+gh attestation verify .\WinTile.exe --repo MaxDBerg/WinTile
+```
+
+Windows may show "Windows protected your PC" the first time, because the exe isn't code-signed. Click **More info → Run anyway**, or build it yourself (see Build).
+
 **Settings:** double-click the tray icon, open WinTile from the Start menu again, or `WinTile.exe dispatch settings`.
 Everything is in there: shortcuts (press **Record** and hit the keys), gaps, border colours, games, floating apps, and the list of remembered apps.
 
