@@ -1,0 +1,35 @@
+# Push a tag like v1.0.5 and this builds WinTile.exe and attaches it to a GitHub release.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag release/WinTile.exe (Get-Item release/*.zip).FullName --clobber
+          } else {
+            gh release create $tag release/WinTile.exe (Get-Item release/*.zip).FullName --title "WinTile $($tag.TrimStart('v'))" --generate-notes
+          }
