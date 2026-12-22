@@ -7,7 +7,6 @@ namespace WinTile;
 /// <summary>Per-user install: no admin rights, no external installer.</summary>
 public static class Installer
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\WinTile";
 
     public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "WinTile");
@@ -51,21 +50,9 @@ public static class Installer
 
     // ---------------- autostart ----------------
 
-    public static bool IsAutostart
-    {
-        get
-        {
-            using var k = Registry.CurrentUser.OpenSubKey(RunKey);
-            return k?.GetValue("WinTile") != null;
-        }
-    }
+    public static bool IsAutostart => Autostart.IsOn;
 
-    public static void SetAutostart(bool on, string? exe = null)
-    {
-        using var k = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (on) k.SetValue("WinTile", $"\"{exe ?? Environment.ProcessPath}\" --startup");
-        else k.DeleteValue("WinTile", false);
-    }
+    public static void SetAutostart(bool on, string? exe = null) => Autostart.Set(on, exe ?? Environment.ProcessPath!);
 
     // ---------------- install / uninstall ----------------
 

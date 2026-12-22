@@ -15,7 +15,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\wintile.ico</ApplicationIcon>
 
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
     <Product>WinTile</Product>
     <Description>Tiling window manager for Windows</Description>
     <Company>WinTile</Company>

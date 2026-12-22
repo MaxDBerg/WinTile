@@ -12,10 +12,13 @@ public sealed class Win
     public bool Floating;
     public bool WasTopmost;      // always-on-top by itself before we managed it: never touched
     public bool PinnedTop;       // we put it in the always-on-top layer (floats on the visible workspace)
-    public bool Game;            // fullscreen game: never moved/resized, minimized when hidden
+    public bool Game;            // fullscreen game: never moved/resized, sent to the back when hidden
+    public long HiddenAt;        // games: when it was sent to the back (Environment.TickCount64)
+    public long RestoreUntil;    // games: we just asked it to un-minimize; treat it as on screen until then
     public bool ForcedGame;      // listed in gameProcesses
     public bool Tiled => !Floating && !Game;
     public bool Hidden;          // parked offscreen because its workspace is not shown
+    public long QuietUntil;      // just reopened at sign-in: taking focus by itself isn't the user asking for it
     public bool TabRemoved;      // we removed its taskbar button
     public RECT FloatRect;       // window rect (incl. invisible borders) while floating
     public RECT LastTarget;

@@ -21,6 +21,8 @@ public sealed class AppMemory
         /// <summary>Had a window open at the last save (i.e. when you shut down).</summary>
         public bool Open { get; set; }
         public DateTime LastSeenUtc { get; set; }
+        /// <summary>We already told the user that Windows starts this app too.</summary>
+        public bool OverlapHinted { get; set; }
     }
 
     static string FilePath => Path.Combine(Config.Dir, "memory.json");

@@ -157,9 +157,34 @@ public sealed class TaskbarBar : NativeWindow, IDisposable
         var sr = Native.WindowRect(strip);
         int stripLeft = sr.Left - tr.Left, stripRight = sr.Right - tr.Left;
         if (sr.Width <= 0) return left;
-        // centered icons: sit just left of them; left-aligned icons: sit just right of them
-        int x = stripLeft > taskbarWidth / 4 ? stripLeft - gap - width : stripRight + gap;
+        // Windows 11 draws Start and the icons in XAML, and the strip window's edge doesn't always
+        // match where they really are: ask UI Automation where the Start button is.
+        int? start = StartButtonLeft(sr, tr) is int s ? s - tr.Left : null;
+        bool centered = (start ?? stripLeft) > taskbarWidth / 4;
+        // centered icons: sit just left of them (and of Start); left-aligned icons: just right of them
+        int x = centered ? Math.Min(stripLeft, start ?? int.MaxValue) - gap - width : stripRight + gap;
         return Math.Max(0, x);
+    }
+
+    // UI Automation is slow and crosses into Explorer: ask again only when the taskbar layout moves.
+    string startKey = "";
+    int? startLeft;
+    DateTime startAsked;
+
+    int? StartButtonLeft(RECT strip, RECT taskbar)
+    {
+        string key = $"{strip.Left},{strip.Right},{taskbar.Left},{taskbar.Right}";
+        if (key == startKey && DateTime.UtcNow - startAsked < TimeSpan.FromSeconds(30)) return startLeft;
+        startKey = key;
+        startAsked = DateTime.UtcNow;
+        try
+        {
+            int? found = Uia.StartButtonLeft(Taskbar);
+            if (found != startLeft) Log.Write($"bar {Taskbar}: start button at {found?.ToString() ?? "?"}, strip {strip.Left}-{strip.Right}");
+            startLeft = found;
+        }
+        catch (Exception e) { startLeft = null; Log.Write($"bar: start button lookup failed: {e.Message}"); }
+        return startLeft;
     }
 
     void Render(List<(int id, bool active, bool occupied)> items, int width, int height, int pillW, int pillH, int gap, double scale)
@@ -248,5 +273,59 @@ public sealed class TaskbarBar : NativeWindow, IDisposable
         if (Handle != IntPtr.Zero) DestroyHandle();
         buffer?.Dispose();
         buffer = null;
+    }
+}
+
+/// <summary>
+/// Just enough of Windows UI Automation (UIAutomationCore COM) to find the taskbar's Start button.
+/// Declared by hand: System.Windows.Automation would pull all of WPF into the exe (+24 MB).
+/// Only the vtable order matters for the placeholder methods.
+/// </summary>
+static class Uia
+{
+    const int TreeScope_Descendants = 4;
+    const int UIA_BoundingRectanglePropertyId = 30001;
+    const int UIA_AutomationIdPropertyId = 30011;
+
+    [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")] class CUIAutomation { }
+
+    [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IUIAutomationCondition { }
+
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IUIAutomation
+    {
+        void _CompareElements(); void _CompareRuntimeIds(); void _GetRootElement();
+        IUIAutomationElement ElementFromHandle(IntPtr hwnd);
+        void _ElementFromPoint(); void _GetFocusedElement(); void _GetRootElementBuildCache();
+        void _ElementFromHandleBuildCache(); void _ElementFromPointBuildCache(); void _GetFocusedElementBuildCache();
+        void _CreateTreeWalker(); void _ControlViewWalker(); void _ContentViewWalker(); void _RawViewWalker();
+        void _RawViewCondition(); void _ControlViewCondition(); void _ContentViewCondition();
+        void _CreateCacheRequest(); void _CreateTrueCondition(); void _CreateFalseCondition();
+        IUIAutomationCondition CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value);
+    }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IUIAutomationElement
+    {
+        void _SetFocus(); void _GetRuntimeId();
+        IUIAutomationElement? FindFirst(int scope, IUIAutomationCondition condition);
+        void _FindAll(); void _FindFirstBuildCache(); void _FindAllBuildCache(); void _BuildUpdatedCache();
+        [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int propertyId);
+    }
+
+    static IUIAutomation? uia;
+
+    /// <summary>Screen x of the Start button's left edge, or null (Windows 10, Explorer restarting, …).</summary>
+    public static int? StartButtonLeft(IntPtr taskbar)
+    {
+        uia ??= (IUIAutomation)new CUIAutomation();
+        var root = uia.ElementFromHandle(taskbar);
+        var cond = uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, "StartButton");
+        var start = root.FindFirst(TreeScope_Descendants, cond);
+        // the rectangle comes back as double[] { left, top, width, height } in physical pixels
+        if (start?.GetCurrentPropertyValue(UIA_BoundingRectanglePropertyId) is double[] { Length: 4 } r && r[2] > 0)
+            return (int)r[0];
+        return null;
     }
 }

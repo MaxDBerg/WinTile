@@ -186,13 +186,12 @@ static class Theme
             StartPosition = FormStartPosition.CenterParent,
             ShowInTaskbar = false,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(16),
         };
         Apply(f);
         var box = new TextBox { Width = 320, BackColor = Field, ForeColor = Text, BorderStyle = BorderStyle.FixedSingle };
         var ok = Button("OK", true); ok.DialogResult = DialogResult.OK;
         var cancel = Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
-        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = new Padding(16) };
         flow.Controls.Add(Label(text, bottom: 6, maxWidth: 320));
         flow.Controls.Add(box);
         flow.Controls.Add(Row(ok, cancel));

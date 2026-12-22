@@ -21,8 +21,16 @@ public sealed class Config
     /// <summary>"icons" = right before the taskbar app icons, "left" = left edge + barOffset.</summary>
     public string BarPosition { get; set; } = "icons";
     public int BarOffset { get; set; } = 12;
-    /// <summary>Always treated as games: never tiled, minimized when their workspace is hidden.</summary>
+    /// <summary>Always treated as games: never tiled, sent behind other windows when their workspace is hidden.</summary>
     public List<string> GameProcesses { get; set; } = new();
+    /// <summary>
+    /// Seconds after you leave a game's workspace before the game is minimized. Until then it is only sent
+    /// behind the other windows, so flicking between workspaces never minimizes/restores it over and over
+    /// (which can crash games). 0 = minimize right away (old behaviour), -1 = never minimize.
+    /// </summary>
+    public int GameMinimizeAfter { get; set; } = 3;
+    /// <summary>Look for a newer release on GitHub once a day and say so from the tray.</summary>
+    public bool CheckForUpdates { get; set; } = true;
 
     public List<string> IgnoreClasses { get; set; } = new()
     {

@@ -162,6 +162,8 @@ sealed class SettingsForm : Form
         p.Controls.Add(auto);
         Check(p, "Reopen my apps from last time", cfg.ReopenApps, v => cfg.ReopenApps = v,
             "At sign-in, apps that were open when you shut down start again and go back to their workspace.");
+        Check(p, "Tell me when a new version is out", cfg.CheckForUpdates, v => cfg.CheckForUpdates = v,
+            "Looks at WinTile's GitHub releases once a day. Nothing is downloaded or installed by itself.");
 
         Section(p, "Focus");
         Check(p, "Focus follows the mouse", cfg.FocusFollowsMouse, v => cfg.FocusFollowsMouse = v,
@@ -349,8 +351,11 @@ sealed class SettingsForm : Form
     Control AppsPage()
     {
         var p = Page("Apps", "Special treatment for particular apps. WinTile handles most apps fine without anything here.");
-        AppList(p, "Games", "Never tiled. Minimized when you switch away, restored full-screen when you come back. " +
+        AppList(p, "Games", "Never tiled. When you switch away the game goes behind your other windows, and is minimized " +
+                            "only after the delay below, so quick switching can't upset it. " +
                             "Full-screen games are detected by themselves; add one here if it isn't.", cfg.GameProcesses);
+        Number(p, "Minimize games after", cfg.GameMinimizeAfter, -1, 600, v => cfg.GameMinimizeAfter = (int)v,
+            "seconds away   (0 = right away, -1 = never)");
         AppList(p, "Always floating", "Opened as a normal free window on top instead of a tile.", cfg.FloatProcesses);
         AppList(p, "Ignored", "WinTile leaves these alone completely.", cfg.IgnoreProcesses);
         return p;
@@ -381,7 +386,7 @@ sealed class SettingsForm : Form
         {
             Text = $"Add to {title}", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(18),
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
         };
         Theme.Apply(f);
         var combo = new ComboBox { Width = 320, DropDownStyle = ComboBoxStyle.DropDown, FlatStyle = FlatStyle.Flat, BackColor = Theme.Field, ForeColor = Theme.Text };
@@ -394,7 +399,7 @@ sealed class SettingsForm : Form
         };
         var ok = Theme.Button("Add", true); ok.DialogResult = DialogResult.OK;
         var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
-        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = new Padding(18) };
         flow.Controls.Add(Theme.Label("Pick an open app, or browse for its program file:", bottom: 6));
         flow.Controls.Add(Theme.Row(combo, browse));
         flow.Controls.Add(Theme.Row(ok, cancel));
@@ -413,16 +418,26 @@ sealed class SettingsForm : Form
         var p = Page("Memory",
             "WinTile remembers which workspace every app lives on, by itself. Move a window and it remembers the new place. " +
             "Nothing to set up.");
-        var grid = new DataGridView { Width = 620, Height = 330, AllowUserToAddRows = false, ReadOnly = true, Margin = new Padding(0, 10, 0, 0) };
+        var grid = new DataGridView { Width = 620, Height = 270, AllowUserToAddRows = false, ReadOnly = true, Margin = new Padding(0, 10, 0, 0) };
         Theme.Grid(grid);
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "App", FillWeight = 50 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Workspace", FillWeight = 20 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Reopens at sign-in", FillWeight = 30 });
+        var overlap = Theme.Label("", Theme.Small, Theme.Text, top: 12, maxWidth: 620);
+        var openList = Theme.Button("Open Windows startup apps");
+        openList.Click += (_, _) => UpdateChecker.Open(Autostart.WindowsSettingsPage);
+        var openRow = Theme.Row(openList);
         void Fill()
         {
+            // only worth a hint if WinTile is there at sign-in to take over
+            var twice = autostart ? tiler.OpenedTwice(Autostart.OtherApps()) : new List<string>();
             grid.Rows.Clear();
             foreach (var (app, ws, reopens) in tiler.RememberedApps())
-                grid.Rows.Add(app, ws, reopens ? "yes" : "—");
+                grid.Rows.Add(app, ws, twice.Contains(app) ? "yes, by Windows (slower)" : reopens ? "yes" : "—");
+            overlap.Text = "Windows also opens " + string.Join(", ", twice.Select(Path.GetFileNameWithoutExtension)) +
+                " at sign-in, so WinTile waits for Windows. Turn it off in Windows' startup apps and WinTile opens it sooner, " +
+                "whenever it was open when you shut down.";
+            overlap.Visible = openRow.Visible = twice.Count > 0;
         }
         Fill();
         var forget = Theme.Button("Forget selected");
@@ -435,6 +450,8 @@ sealed class SettingsForm : Form
         refresh.Click += (_, _) => Fill();
         p.Controls.Add(grid);
         p.Controls.Add(Theme.Row(forget, refresh));
+        p.Controls.Add(overlap);
+        p.Controls.Add(openRow);
         p.Controls.Add(Theme.Label(
             "Forgetting an app that's open right now only lasts until you move it again. " +
             "Games, Windows' own apps and Store apps are remembered but never reopened automatically.",

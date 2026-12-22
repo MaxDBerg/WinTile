@@ -179,7 +179,7 @@ public static class Native
 
     public const int SW_SHOWMINNOACTIVE = 7;
     public const long WS_EX_TRANSPARENT = 0x20L, WS_EX_LAYERED = 0x80000L;
-    public static readonly IntPtr HWND_TOP = IntPtr.Zero, HWND_TOPMOST = new(-1), HWND_NOTOPMOST = new(-2);
+    public static readonly IntPtr HWND_TOP = IntPtr.Zero, HWND_TOPMOST = new(-1), HWND_NOTOPMOST = new(-2), HWND_BOTTOM = new(1);
 
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);

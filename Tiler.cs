@@ -34,6 +34,7 @@ public sealed class Tiler
     readonly Dictionary<string, string?> launchCache = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Windows.Forms.Timer memDirtyTimer = new() { Interval = 2000 };
     readonly System.Windows.Forms.Timer memLiveTimer = new() { Interval = 15000 };
+    readonly System.Windows.Forms.Timer gameTimer = new() { Interval = 1000 };
     long restoreUntil;   // login restore phase: new windows go back to their remembered workspace
     long seq;
     bool InRestorePhase => Environment.TickCount64 < restoreUntil;
@@ -68,6 +69,10 @@ public sealed class Tiler
             try { HoverTick(); } catch (Exception e) { Log.Write($"hover error: {e}"); }
         };
         memDirtyTimer.Tick += (_, _) => { memDirtyTimer.Stop(); SaveMemory(); };
+        gameTimer.Tick += (_, _) =>
+        {
+            try { MinimizeAwayGames(); } catch (Exception e) { Log.Write($"game timer error: {e}"); }
+        };
         bool wasRestoring = false;
         memLiveTimer.Tick += (_, _) =>
         {
@@ -139,22 +144,83 @@ public sealed class Tiler
         memory.Save();
     }
 
+    /// <summary>Apps (exe names) coming back after signing in: started by us or by Windows.</summary>
+    readonly HashSet<string> restoring = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Apps that have shown a window since signing in (even if closed again since).</summary>
+    readonly HashSet<string> cameBack = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Apps left to Windows at sign-in: exe name -> how to start it if Windows never does.</summary>
+    readonly Dictionary<string, string> leftToWindows = new(StringComparer.OrdinalIgnoreCase);
+
+    static bool IsRunning(string exeName) =>
+        System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exeName)).Length > 0;
+
     /// <summary>Reopen the apps that were open last session (not games, not system apps, not running ones).</summary>
-    public void ReopenLastSession()
+    /// <param name="windowsStarts">At sign-in: commands Windows is about to start by itself. Those apps are left to Windows.</param>
+    public void ReopenLastSession(List<string>? windowsStarts = null)
     {
-        if (!cfg.ReopenApps) return;
-        foreach (var (name, e) in memory.Apps)
+        foreach (var (name, e) in Reopenable())
         {
-            if (!e.Open || string.IsNullOrEmpty(e.Launch)) continue;
-            if (cfg.IgnoreProcesses.Contains(name, StringComparer.OrdinalIgnoreCase) ||
-                cfg.GameProcesses.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-            var (file, _) = SplitCommand(e.Launch);
+            var (file, _) = SplitCommand(e.Launch!);
             if (!File.Exists(file)) { Log.Write($"reopen: {file} missing, skipped"); continue; }
-            if (System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(name)).Length > 0) continue;
+            var byWindows = WindowsCommand(file, windowsStarts);
+            // "steam.exe -silent" only goes to the tray: no window to wait for
+            if (InRestorePhase && (byWindows == null || !StartsQuietly(byWindows))) restoring.Add(name);
+            if (IsRunning(name)) continue;
+            if (byWindows != null) { Log.Write($"reopen: {name} left to Windows"); leftToWindows[name] = e.Launch!; continue; }
             Log.Write($"reopen: {e.Launch}");
-            Exec(e.Launch);
+            Exec(e.Launch!);
         }
     }
+
+    /// <summary>Start the apps that were left to Windows but never came. Ones the user closed again stay closed.</summary>
+    public void StartMissingApps()
+    {
+        foreach (var (name, cmd) in leftToWindows)
+        {
+            if (cameBack.Contains(name) || IsRunning(name)) continue;
+            Log.Write($"Windows didn't start {name}, starting it: {cmd}");
+            Exec(cmd);
+        }
+        leftToWindows.Clear();
+    }
+
+    /// <summary>Apps that come back at the next sign-in: open now (or at shutdown), and we know how to start them.</summary>
+    IEnumerable<KeyValuePair<string, AppMemory.AppEntry>> Reopenable() =>
+        !cfg.ReopenApps ? [] : memory.Apps.Where(a => a.Value.Open && !string.IsNullOrEmpty(a.Value.Launch) &&
+            !cfg.IgnoreProcesses.Contains(a.Key, StringComparer.OrdinalIgnoreCase) &&
+            !cfg.GameProcesses.Contains(a.Key, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Apps (exe names) that both Windows and WinTile would open at sign-in. WinTile lets Windows do it, which is slower.
+    /// Not the ones Windows starts in the tray ("steam.exe -silent"): there the user wants something else from it.
+    /// </summary>
+    public List<string> OpenedTwice(List<string> windowsStarts) =>
+        Reopenable().Where(a => WindowsCommand(SplitCommand(a.Value.Launch!).file, windowsStarts) is string c && !StartsQuietly(c))
+            .Select(a => a.Key).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>The apps out of <paramref name="apps"/> the user hasn't been told about yet. Marks them as told.</summary>
+    public List<string> NotYetHinted(List<string> apps)
+    {
+        var fresh = apps.Where(a => memory.Apps.TryGetValue(a, out var e) && !e.OverlapHinted).ToList();
+        foreach (var a in fresh) memory.Apps[a].OverlapHinted = true;
+        if (fresh.Count > 0) memory.Save();
+        return fresh;
+    }
+
+    static readonly string[] QuietStart = { "silent", "minimized", "hidden", "background" };
+    static bool StartsQuietly(string command) => QuietStart.Any(q => command.Contains(q, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The command with which Windows starts this exe at sign-in, or null if it doesn't.</summary>
+    static string? WindowsCommand(string file, List<string>? windowsStarts) =>
+        Path.IsPathRooted(file) ? windowsStarts?.FirstOrDefault(c => c.Contains(file, StringComparison.OrdinalIgnoreCase)) : null;
+
+    /// <summary>For the restore card: each app coming back, its workspace, and whether its window is there yet.</summary>
+    public List<(string App, int Workspace, bool Done)> RestoreProgress() =>
+        restoring.Where(memory.Apps.ContainsKey).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Select(n =>
+        {
+            var w = wins.Values.FirstOrDefault(x => string.Equals(x.Process, n, StringComparison.OrdinalIgnoreCase));
+            return (Path.GetFileNameWithoutExtension(n), w?.Ws.Id ?? memory.Apps[n].Workspaces.FirstOrDefault(), cameBack.Contains(n));
+        }).ToList();
 
     void ApplyColors()
     {
@@ -260,6 +326,7 @@ public sealed class Tiler
         hoverTimer.Stop();
         memDirtyTimer.Stop();
         memLiveTimer.Stop();
+        gameTimer.Stop();
         SaveMemory();
         SaveState();
         RestoreAll();
@@ -479,6 +546,7 @@ public sealed class Tiler
     {
         var rule = useRules ? MatchRule(h, cls, proc) : null;
         bool? memFloat = null;
+        bool reopened = false;
         if (rule?.Workspace is int rw && rw >= 1 && rw <= workspaces.Length) ws = workspaces[rw - 1];
         else if (useRules && InRestorePhase && proc.Length > 0 && memory.Apps.TryGetValue(proc, out var me))
         {
@@ -488,10 +556,12 @@ public sealed class Tiler
             {
                 ws = workspaces[me.Workspaces[slot] - 1];
                 if (slot < me.Floating.Count) memFloat = me.Floating[slot];
+                reopened = restoring.Contains(proc);
                 Log.Write($"remembered: {proc} -> {ws}");
             }
         }
         var w = new Win { Hwnd = h, Class = cls, Process = proc, Ws = ws, Seq = ++seq };
+        if (reopened) w.QuietUntil = Environment.TickCount64 + 5000;
         w.WasTopmost = (Native.ExStyle(h) & Native.WS_EX_TOPMOST) != 0;
         w.ForcedGame = cfg.GameProcesses.Contains(proc, StringComparer.OrdinalIgnoreCase);
         w.Game = w.ForcedGame || LooksLikeGame(h);
@@ -500,6 +570,7 @@ public sealed class Tiler
         if (w.Floating) w.FloatRect = Native.WindowRect(h);
         else if (w.Tiled) InsertTiled(ws, w, null);
         wins[h] = w;
+        if (InRestorePhase) cameBack.Add(proc);
         Log.Write($"manage {w} -> {ws}{(w.Floating ? " (float)" : "")}{(w.Game ? " (game)" : "")}");
         return w;
     }
@@ -740,9 +811,19 @@ public sealed class Tiler
         HideTab(w);
         if (w.Game)
         {
-            // Games are built for alt-tab: minimize/restore is the one thing they all handle.
-            if (!Native.IsIconic(h)) Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
+            // Minimizing makes a game rebuild its swap chain; minimize/restore several times a second
+            // while you flick between workspaces (mid-load especially) can crash it. So first only send
+            // it behind the other windows (what Alt-Tab does to a borderless game), and let
+            // MinimizeAwayGames minimize it once you've stayed away a few seconds. Windows keeps the
+            // desktop as the bottom window, so until then the game shows through gaps / empty workspaces.
+            if (!w.Hidden) w.HiddenAt = Environment.TickCount64;
             w.Hidden = true;
+            w.RestoreUntil = 0;
+            if (Native.IsIconic(h)) return;
+            if (cfg.GameMinimizeAfter == 0) { Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE); return; }
+            Native.SetWindowPos(h, Native.HWND_BOTTOM, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_ASYNCWINDOWPOS);
+            if (cfg.GameMinimizeAfter > 0) gameTimer.Start();
             return;
         }
         var wr = Native.WindowRect(h);
@@ -795,7 +876,16 @@ public sealed class Tiler
             if (w.Game && w.Hidden)
             {
                 w.Hidden = false;
-                if (Native.IsIconic(w.Hwnd)) Native.ShowWindowAsync(w.Hwnd, Native.SW_SHOWNOACTIVATE);
+                if (Native.IsIconic(w.Hwnd))
+                {
+                    // async: a busy game must not hang WinTile. Until it is back, SyncTopmost must
+                    // still count it as on screen, or floats (Steam) get pinned over it.
+                    w.RestoreUntil = Environment.TickCount64 + 3000;
+                    Native.ShowWindowAsync(w.Hwnd, Native.SW_SHOWNOACTIVATE);
+                }
+                else // up from behind the other windows; FocusWs puts the focused window on top of it
+                    Native.SetWindowPos(w.Hwnd, Native.HWND_TOP, 0, 0, 0, 0,
+                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_ASYNCWINDOWPOS);
                 continue;
             }
             if (!w.Floating || w == ws.Fullscreen) continue;
@@ -813,6 +903,22 @@ public sealed class Tiler
         SyncTopmost(ws);
         MemoryDirty();
         Changed?.Invoke();
+    }
+
+    /// <summary>Minimize games that have been out of sight for <see cref="Config.GameMinimizeAfter"/> seconds.</summary>
+    void MinimizeAwayGames()
+    {
+        bool waiting = false;
+        long now = Environment.TickCount64;
+        foreach (var w in wins.Values)
+        {
+            if (!w.Game || !w.Hidden || w.Ws.Visible || cfg.GameMinimizeAfter <= 0) continue;
+            if (!Native.IsWindow(w.Hwnd) || Native.IsIconic(w.Hwnd)) continue;
+            if (now - w.HiddenAt < cfg.GameMinimizeAfter * 1000L) { waiting = true; continue; }
+            Log.Write($"game out of sight {cfg.GameMinimizeAfter}s, minimizing: {w}");
+            Native.ShowWindowAsync(w.Hwnd, Native.SW_SHOWMINNOACTIVE);
+        }
+        if (!waiting) gameTimer.Stop();
     }
 
     void FlushFixes()
@@ -862,7 +968,8 @@ public sealed class Tiler
     void SyncTopmost(Workspace ws)
     {
         var focus = ws.Focused;
-        bool gameInFront = ws.Visible && focus != null && focus.Game && !focus.Hidden && !Native.IsIconic(focus.Hwnd);
+        bool gameInFront = ws.Visible && focus != null && focus.Game && !focus.Hidden &&
+                           (!Native.IsIconic(focus.Hwnd) || Environment.TickCount64 < focus.RestoreUntil);
         foreach (var w in ws.Windows)
         {
             bool want = w.Floating && ws.Visible && !w.Hidden && !gameInFront;
@@ -882,12 +989,13 @@ public sealed class Tiler
         w.PinnedTop = on;
     }
 
-    /// <summary>WinTile's own visible, non-minimized top-level windows (settings, welcome).</summary>
+    /// <summary>WinTile's own visible, non-minimized top-level windows (settings, welcome), not the restore card.</summary>
     static List<IntPtr> OwnWindows()
     {
         var l = new List<IntPtr>();
         foreach (System.Windows.Forms.Form f in System.Windows.Forms.Application.OpenForms)
-            if (f.IsHandleCreated && f.Visible && f.WindowState != System.Windows.Forms.FormWindowState.Minimized && f.TopLevel)
+            if (f.IsHandleCreated && f.Visible && f.WindowState != System.Windows.Forms.FormWindowState.Minimized && f.TopLevel &&
+                (Native.ExStyle(f.Handle) & Native.WS_EX_NOACTIVATE) == 0)
                 l.Add(f.Handle);
         return l;
     }
@@ -1106,7 +1214,8 @@ public sealed class Tiler
         if (w.Ws.Visible) { MarkFocused(w); return; }
 
         // A window on a hidden workspace got focus.
-        if (Environment.TickCount64 < suppressUntil || !IsUserIntent(prev))
+        long now = Environment.TickCount64;
+        if (now < suppressUntil || now < w.QuietUntil || !IsUserIntent(prev))
         {
             Log.Write($"blocked focus steal by {w} (prev={prev})");
             Suppress();
@@ -1487,19 +1596,21 @@ public sealed class Tiler
         return sp < 0 ? (cmdline, "") : (cmdline[..sp], cmdline[(sp + 1)..].Trim());
     }
 
-    /// <summary>Launch the configured startup apps that aren't already running.</summary>
-    public void RunStartupApps()
+    /// <summary>Launch the configured startup apps that aren't already running. Parameters as in <see cref="ReopenLastSession"/>.</summary>
+    public void RunStartupApps(List<string>? windowsStarts = null)
     {
         foreach (var s in cfg.Startup)
         {
             var (file, _) = SplitCommand(s.Exec);
             if (file.Length == 0) continue;
             var procName = Path.GetFileNameWithoutExtension(s.Process ?? file);
+            if (InRestorePhase && restoring.Contains(procName + ".exe")) continue; // being reopened already
             if (procName.Length > 0 && System.Diagnostics.Process.GetProcessesByName(procName).Length > 0)
             {
                 Log.Write($"startup: {procName} already running, skipped");
                 continue;
             }
+            if (WindowsCommand(file, windowsStarts) != null) { Log.Write($"startup: {procName} left to Windows"); leftToWindows[procName + ".exe"] = s.Exec; continue; }
             Log.Write($"startup: {s.Exec}");
             Exec(s.Exec);
         }

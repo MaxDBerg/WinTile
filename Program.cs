@@ -48,8 +48,22 @@ static class Program
             return 0;
         }
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        if (atLogin) WaitForTaskbar();
         Application.Run(new App(atLogin, firstRun));
         return 0;
+    }
+
+    /// <summary>The sign-in task can beat Explorer: the tray icon, the bar and the work area all need its taskbar.</summary>
+    static void WaitForTaskbar()
+    {
+        long start = Environment.TickCount64;
+        while (Environment.TickCount64 - start < 30_000)
+        {
+            var bar = Native.FindWindow("Shell_TrayWnd", null);
+            if (bar != IntPtr.Zero && Native.IsWindowVisible(bar)) break;
+            Thread.Sleep(50);
+        }
+        Log.Write($"sign-in: waited {Environment.TickCount64 - start} ms for the taskbar");
     }
 
     /// <summary>Copy to the install folder, then start the installed copy.</summary>
@@ -92,6 +106,7 @@ static class Program
             Save(s, "settings-" + page);
             s.Close();
         }
+        using (var c = new Ui.RestoreCard(() => new() { ("chrome", 2, true), ("Deck", 4, false), ("Discord", 2, true) })) { Save(c, "restore"); c.Close(); }
         return 0;
     }
 
@@ -101,13 +116,12 @@ static class Program
         {
             Text = "Uninstall WinTile", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             StartPosition = FormStartPosition.CenterScreen, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(24),
         };
         Ui.Theme.Apply(f);
         var keep = Ui.Theme.Check("Also delete my settings and remembered layout", false);
         var yes = Ui.Theme.Button("Uninstall", true); yes.DialogResult = DialogResult.OK;
         var no = Ui.Theme.Button("Cancel"); no.DialogResult = DialogResult.Cancel;
-        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = new Padding(24) };
         flow.Controls.Add(Ui.Theme.Label("Uninstall WinTile?", Ui.Theme.H1));
         flow.Controls.Add(Ui.Theme.Label("All windows are put back to normal first.", Ui.Theme.Body, Ui.Theme.Dim, top: 4));
         flow.Controls.Add(keep);
@@ -186,6 +200,9 @@ sealed class App : ApplicationContext
     readonly NotifyIcon tray;
     readonly Ipc ipc;
     readonly BarManager bar;
+    readonly UpdateChecker updates;
+    readonly ToolStripMenuItem updateItem = new() { Visible = false };
+    string updateUrl = UpdateChecker.ReleasesPage;
     readonly ToolStripMenuItem pauseItem, autostartItem;
     readonly System.Windows.Forms.Timer displayTimer = new() { Interval = 400 };
     readonly Icon appIcon = LoadAppIcon();
@@ -210,6 +227,8 @@ sealed class App : ApplicationContext
         settingsItem.Font = new Font(settingsItem.Font, FontStyle.Bold);
         pauseItem = new ToolStripMenuItem("Pause tiling", null, (_, _) => TogglePause());
         autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart()) { Checked = Installer.IsAutostart };
+        updateItem.Click += (_, _) => UpdateChecker.Open(updateUrl);
+        menu.Items.Add(updateItem);
         menu.Items.Add(settingsItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(pauseItem);
@@ -220,6 +239,11 @@ sealed class App : ApplicationContext
         menu.Opening += (_, _) => autostartItem.Checked = Installer.IsAutostart;
         tray = new NotifyIcon { Icon = appIcon, Text = "WinTile", ContextMenuStrip = menu, Visible = true };
         tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowSettings(); };
+        tray.BalloonTipClicked += (_, _) => 
+        {
+            if (tray.BalloonTipTitle == UpdateTitle) UpdateChecker.Open(updateUrl);
+            else if (tray.BalloonTipTitle == OverlapTitle) UpdateChecker.Open(Autostart.WindowsSettingsPage);
+        };
 
         Application.ThreadException += (_, e) => Log.Write($"ui exception: {e.Exception}");
         AppDomain.CurrentDomain.UnhandledException += (_, _) => SafeStop();
@@ -238,20 +262,15 @@ sealed class App : ApplicationContext
         ipc = new Ipc(cmd => { if (cmd.Trim() == "settings") ShowSettings(); else tiler.Run(cmd); });
         bar = new BarManager(tiler);
         bar.Start();
+        updates = new UpdateChecker(() => tiler.Config.CheckForUpdates, OnUpdateFound);
 
         // keep the autostart path current, but never point it away from the installed copy
         if (Installer.IsAutostart && (Installer.IsInstalledCopy || !Installer.IsInstalled)) Installer.SetAutostart(true);
         if (atLogin)
         {
-            // give apps that start themselves at login a head start, so nothing opens twice
-            var t = new System.Windows.Forms.Timer { Interval = 8000 };
-            t.Tick += (_, _) =>
-            {
-                t.Stop(); t.Dispose();
-                tiler.ReopenLastSession();
-                tiler.RunStartupApps();
-            };
-            t.Start();
+            // Windows reopening apps too (its own setting) can't be predicted: let it go first
+            if (Autostart.WindowsRestartsApps) After(8000, BringBackApps);
+            else BringBackApps();
         }
 
         errors.Insert(0, cfgError ?? "");
@@ -260,6 +279,57 @@ sealed class App : ApplicationContext
         else if (firstRun)
             tray.ShowBalloonTip(6000, "WinTile is running",
                 "Your windows are tiled. Win + 1…0 switches workspace. Double-click this icon for settings.", ToolTipIcon.None);
+    }
+
+    static void After(int ms, Action action)
+    {
+        var t = new System.Windows.Forms.Timer { Interval = ms };
+        t.Tick += (_, _) => { t.Dispose(); action(); };
+        t.Start();
+    }
+
+    /// <summary>Signed in: reopen last session's apps, except those Windows starts itself (or they'd open twice).</summary>
+    void BringBackApps()
+    {
+        if (paused || quitting) return;
+        var windowsStarts = Autostart.OtherApps();
+        tiler.ReopenLastSession(windowsStarts);
+        tiler.RunStartupApps(windowsStarts);
+        // Windows takes its time, up to a minute: start whatever still hasn't come after that
+        var twice = tiler.OpenedTwice(windowsStarts);
+        After(120_000, () =>
+        {
+            if (paused || quitting) return;
+            tiler.StartMissingApps();
+            HintOverlap(tiler.NotYetHinted(twice)); // now that things have calmed down
+        });
+        if (tiler.RestoreProgress().Any(a => !a.Done)) new Ui.RestoreCard(tiler.RestoreProgress).Show();
+    }
+
+    const string OverlapTitle = "Faster sign-in";
+
+    /// <summary>Once per app: Windows opens it at sign-in, and WinTile would do it sooner.</summary>
+    void HintOverlap(List<string> apps)
+    {
+        if (apps.Count == 0) return;
+        var names = string.Join(", ", apps.Select(Path.GetFileNameWithoutExtension));
+        Log.Write($"hint: also started by Windows: {names}");
+        tray.ShowBalloonTip(15000, OverlapTitle,
+            $"Windows also opens {names} at sign-in, which is slower. " +
+            $"Click to turn {(apps.Count == 1 ? "it" : "them")} off there and let WinTile do it.", ToolTipIcon.Info);
+    }
+
+    const string UpdateTitle = "WinTile update";
+
+    void OnUpdateFound(Version v, string url, bool announce)
+    {
+        updateUrl = url;
+        updateItem.Text = $"WinTile {v.ToString(3)} is out: open the release page";
+        updateItem.Visible = true;
+        if (announce)
+            tray.ShowBalloonTip(10000, UpdateTitle,
+                $"WinTile {v.ToString(3)} is out (you have {Installer.CurrentVersion.ToString(3)}). Click to open the release page.",
+                ToolTipIcon.Info);
     }
 
     void KickDisplay() { displayTimer.Stop(); displayTimer.Start(); }
@@ -340,6 +410,7 @@ sealed class App : ApplicationContext
         try { settings?.Close(); } catch { }
         kb.Dispose();
         try { bar.Dispose(); } catch { }
+        updates.Dispose();
         SafeStop();
         tray.Visible = false;
         tray.Dispose();

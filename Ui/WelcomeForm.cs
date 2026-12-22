@@ -19,10 +19,12 @@ sealed class WelcomeForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Padding = new Padding(32, 26, 32, 24);
         Theme.Apply(this);
 
-        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        // The margin lives on the panel: a Form's own Padding only moves docked controls,
+        // and this panel isn't docked, so it sat flush against the left edge.
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false,
+                                         Padding = new Padding(32, 26, 32, 24) };
         flow.Controls.Add(Theme.Label(update ? "Update WinTile" : "Welcome to WinTile", new Font("Segoe UI Semibold", 22f)));
         flow.Controls.Add(Theme.Label(update
                 ? $"You have {Installer.InstalledVersion!.ToString(3)} installed. This is {Installer.CurrentVersion.ToString(3)}. Your settings and layout stay as they are."
